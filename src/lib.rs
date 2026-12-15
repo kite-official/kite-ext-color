@@ -691,10 +691,10 @@ export_extension! {
     extension: ColorExtension,
     id: "kite.color",
     name: "色彩转换",
-    version: "0.1.0",
+    version: "0.2.0",
     author: "Kite",
     description: "色彩编码转换与查看器：HEX / RGB / HSL / HSV / CMYK 实时互转，支持色板、随机配色与对比度预览",
-    icon: "彩",
+    icon: "icons/palette.svg",
     accent: ROSE,
     commands: [
         {
@@ -702,7 +702,7 @@ export_extension! {
             keywords: "colour,kitecolor,颜色,取色,调色,配色,色彩,色值,颜色转换,se,ys,ysz,yszh",
             title: "色彩转换",
             subtitle: "HEX / RGB / HSL / HSV / CMYK 转换与预览",
-            icon: "彩",
+            icon: "icons/palette.svg",
             accent: ROSE,
         }
     ],

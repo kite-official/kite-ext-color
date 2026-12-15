@@ -5,7 +5,8 @@ Kite 的**色彩编码转换与查看器**示例扩展，同时是**创建新 Ki
 
 ## 扩展功能
 
-在 Kite 中输入 `color`（或 `颜色`、`取色`、`ys` 等别名）回车进入色彩工作台：
+在 Kite 中输入 `color`（或 `颜色`、`取色`、`ys` 等别名），扩展项会排在最前，按回车进入色彩工作台
+（按 `Ctrl + D` 可把工作台分离为独立窗口，独立置顶 / 最小化 / 关闭）：
 
 - 大块实时预览当前颜色，自动选择可读性更好的深色/浅色文字，并显示与白字/黑字的 WCAG 对比度；
 - `HEX` / `RGB` / `HSL` / `HSV` / `CMYK` 五种编码同步换算，**点击任意一行即可复制**对应色值；
@@ -24,7 +25,7 @@ extensions/
   kite_ext_color.dll     ← 放到这里（或直接放在 kite.exe 同级目录）
 ```
 
-重启/打开 Kite，输入 `color` 即可看到"色彩转换"扩展。扩展 DLL 需要与 Kite 启动器来自同一构建渠道
+重启/打开 Kite，输入 `color` 即可看到"色彩转换"扩展，按回车打开。扩展 DLL 需要与 Kite 启动器来自同一构建渠道
 （这里两者都由 GitHub Actions 使用同一固定工具链与工作区构建，ABI 兼容）。
 
 ## 用它创建新扩展
@@ -35,11 +36,14 @@ extensions/
    - 实现 `Extension` trait：`fn new(cx, host) -> Self` 初始化状态，`fn render(&mut self, window, cx)` 返回任意 GPUI 元素；
    - 修改 `export_extension!`：`id`、`name`、`icon`、`accent` 以及命令的 `keyword`（进入扩展的关键字）、
      `keywords`（逗号分隔的别名/搜索词）、`title`、`subtitle`；
-   - 可用 `host.notify(cx)` 请求宿主重绘，`host.copy_to_clipboard(cx, text)` 写剪贴板，`host.close(cx)` 关闭扩展，
-     `host.keyword()` / `host.args()` 获取触发关键字与附加参数；
+   - `icon` 推荐使用启动器内嵌的 SVG 图标路径（例如本模板的 `icons/palette.svg`，其它可选 `icons/timer.svg`、
+     `icons/monitor.svg`、`icons/settings.svg`、`icons/wrench.svg` 等，完整列表见 Kite 仓库 `assets/icons/`），
+     启动器会以 `accent` 作为图标颜色绘制；填单个字符仍然可用，但会退化为文字字形；
+   - 可用 `host.notify(cx)` 请求宿主重绘，`host.copy_to_clipboard(cx, text)` 写剪贴板，`host.close(cx)` 关闭扩展
+     （返回搜索；在 `Ctrl + D` 分离出的独立窗口中则关闭该窗口），`host.keyword()` / `host.args()` 获取触发关键字与附加参数；
 4. 推送代码与标签（例如 `v0.1.0`）。仓库自带的 `.github/workflows/release.yml` 会调用
    [kite-build-actions](https://github.com/kite-official/kite-build-actions) 的 `build-extension.yml`：
-   - 检出 `kite_ref` 指定的 Kite 工作区（模板默认 `v0.1.0`，升级 Kite 时同步修改）；
+   - 检出 `kite_ref` 指定的 Kite 工作区（模板默认 `v0.2.0`，升级 Kite 时同步修改）；
    - 把本仓库拷入 `kite/extensions/ext-under-test`；
    - 固定 Rust `1.100.0-x86_64-pc-windows-msvc` 工具链，执行 `cargo test` / `cargo build --release`；
    - 打包 `<包名>-windows-x64.zip`（DLL 位于压缩包根目录），上传 Actions 工件；
@@ -58,7 +62,7 @@ GPUI 元素树直接并入启动器窗口。Rust 没有跨编译器/跨构建稳
 本地联调时同样把本仓库放进 Kite 源码的 `extensions/` 目录下构建，确保产物与启动器 ABI 一致：
 
 ```powershell
-git clone --branch v0.1.0 https://github.com/kite-official/kite.git ..\kite
+git clone --branch v0.2.0 https://github.com/kite-official/kite.git ..\kite
 # 将本仓库复制到 ..\kite\extensions\kite-ext-color（或直接在该目录开发）
 cd ..\kite
 cargo build -p kite-launcher -p kite-ext-color
