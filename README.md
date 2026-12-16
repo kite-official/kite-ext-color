@@ -3,6 +3,10 @@
 Kite 的**色彩编码转换与查看器**示例扩展，同时是**创建新 Kite 扩展的模板仓库**。
 点击页面右上方的 **Use this template** 即可基于它创建自己的扩展仓库，无需复制 Kite 主仓库。
 
+![色彩工作台截图](docs/screenshot.png)
+
+> 想让任意 AI Agent 帮你完成一个新扩展？把 [SKILL.md](https://kite-official.github.io/kite/SKILL.md) 交给它即可从零创建、联调并上架扩展商店。
+
 ## 扩展功能
 
 在 Kite 中输入 `color`（或 `颜色`、`取色`、`ys` 等别名），扩展项会排在最前，按回车进入色彩工作台
