@@ -5,7 +5,7 @@ Kite 的**色彩编码转换与查看器**示例扩展，同时是**创建新 Ki
 
 ![色彩工作台截图](docs/screenshot.png)
 
-> 想让任意 AI Agent 帮你完成一个新扩展？把 [SKILL.md](https://kite-official.github.io/kite/SKILL.md) 交给它即可从零创建、联调并上架扩展商店。
+> 想让任意 AI Agent 帮你完成一个新扩展？把 [GUIDE.md](https://kite-official.github.io/GUIDE.md) 交给它即可从零创建、联调并上架扩展商店。
 
 ## 扩展功能
 
