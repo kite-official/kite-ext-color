@@ -1,42 +1,27 @@
-//! Kite 示例扩展：色彩编码转换与查看器（模板仓库）。
+//! Kite 扩展：色彩编码转换与查看器（kite-sdk 0.2 / CPUI 插件 ABI v1，也是新扩展模板）。
 //!
 //! 功能：
-//! * 实时预览当前颜色，并给出与黑/白文字的对比度；
-//! * HEX / RGB / HSL / HSV / CMYK 五种编码同步换算，点击任意格式复制；
-//! * R/G/B 通道微调、随机配色、16 色预设色板。
+//! * 实时预览当前颜色，并给出与白字/黑字的 WCAG 对比度；
+//! * HEX / RGB / HSL / HSV / CMYK 五种编码同步换算，点击任意一行复制；
+//! * 自定义 HEX / rgb(...) 输入、R/G/B 通道 ±8 微调、随机配色、16 色预设色板；
+//! * 支持从 `ctx.query()` 解析初始颜色（如 `color #ff8800`、`color rgb(255, 136, 0)`）。
 //!
-//! 这个仓库同时是“新扩展模板”：从 kite-ext-color 生成新仓库后，改写
-//! `Cargo.toml` 的包名、`src/lib.rs` 的界面与 `export_extension!` 元数据即可，
-//! GitHub Actions 会自动把它放进 Kite 工作区编译并发布 DLL。
+//! 这个仓库同时是「新扩展模板」：新扩展只需
+//! 1. 改写 `Cargo.toml` 的包名与 `src/lib.rs` 的常量 / 界面；
+//! 2. 实现 `kite_sdk::Plugin`（`ID` / `NAME` / `KEYWORD` / `DESCRIPTION` / `VERSION`、`new`、`ui`）；
+//! 3. 用 `kite_sdk::export_plugin!(YourPlugin);` 导出 `kite_plugin_*` ABI v1 符号。
+//!
+//! 迁移自旧版 GPUI 扩展：状态全部是 `ColorPlugin` 上的普通字段，每帧用 CPUI 即时模式
+//! 重新声明界面；不再需要 GPUI 实体、`cx`、监听器或异步任务。
 
-use kite_sdk::gpui::{ClickEvent, FontWeight, Rgba, Window, div, prelude::*, px, rgb, rgba};
-use kite_sdk::prelude::*;
-use kite_sdk::{Extension, ExtensionHost, export_extension};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use cpui::{Color, CursorIcon, IconName, Rect, Sizing, Style, Ui};
+use kite_sdk::{HostApi, Plugin, PluginCtx, export_plugin};
 
 // ---------------------------------------------------------------------------
 // Palette
 // ---------------------------------------------------------------------------
-
-fn text_primary() -> Rgba {
-    rgb(0xF2F5FB)
-}
-fn text_muted() -> Rgba {
-    rgb(0x8D96AD)
-}
-fn text_dim() -> Rgba {
-    rgb(0x5F6880)
-}
-fn white(alpha: u8) -> Rgba {
-    rgba((0xFFFFFF << 8) | alpha as u32)
-}
-
-const CYAN: u32 = 0x22D3EE;
-const ROSE: u32 = 0xF472B6;
-
-fn cyan() -> Rgba {
-    rgb(CYAN)
-}
 
 const PALETTE: [u32; 16] = [
     0x7C9CFF, 0x22D3EE, 0x34D399, 0xFBBF24, 0xFB7185, 0xF472B6, 0xA78BFA, 0x60A5FA, 0x2DD4BF,
@@ -45,8 +30,16 @@ const PALETTE: [u32; 16] = [
 
 const START_COLOR: u32 = 0x7C9CFF;
 
+/// 「已复制」高亮保留时长。
+const COPY_NOTICE: Duration = Duration::from_millis(1600);
+
+/// 预览与详情栏之间的间距。
+const COLUMN_GAP: f32 = 14.0;
+/// 预览色块宽度。
+const PREVIEW_WIDTH: f32 = 240.0;
+
 // ---------------------------------------------------------------------------
-// Color model and conversions
+// Color model and conversions (pure logic, covered by `cargo test`)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,8 +66,9 @@ impl Rgb {
         ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
     }
 
-    fn as_rgba(self) -> Rgba {
-        rgb(self.as_u32())
+    /// CPUI colour used for painting the preview and swatches.
+    fn as_color(self) -> Color {
+        Color::hex(self.as_u32())
     }
 
     fn hex(self) -> String {
@@ -111,7 +105,12 @@ impl Rgb {
 
     fn hsl_css(self) -> String {
         let (h, s, l) = self.hsl();
-        format!("hsl({:.0}, {:.0}%, {:.0}%)", h.round() % 360.0, pct(s), pct(l))
+        format!(
+            "hsl({:.0}, {:.0}%, {:.0}%)",
+            h.round() % 360.0,
+            pct(s),
+            pct(l)
+        )
     }
 
     /// Returns `(hue 0..360, saturation 0..1, value 0..1)`.
@@ -140,7 +139,12 @@ impl Rgb {
 
     fn hsv_css(self) -> String {
         let (h, s, v) = self.hsv();
-        format!("hsv({:.0}, {:.0}%, {:.0}%)", h.round() % 360.0, pct(s), pct(v))
+        format!(
+            "hsv({:.0}, {:.0}%, {:.0}%)",
+            h.round() % 360.0,
+            pct(s),
+            pct(v)
+        )
     }
 
     fn cmyk_css(self) -> String {
@@ -216,19 +220,93 @@ fn pct(value: f32) -> i32 {
     (value * 100.0).round() as i32
 }
 
-// ---------------------------------------------------------------------------
-// Extension state
-// ---------------------------------------------------------------------------
-
-struct ColorExtension {
-    host: ExtensionHost,
-    color: Rgb,
-    /// Which format row was copied most recently (cleared after a short delay).
-    copied: Option<&'static str>,
-    seed: u64,
+/// 解析用户输入 / `ctx.query()` 里的色值：`#RRGGBB`、`#RGB`、`0xRRGGBB`、
+/// `RRGGBB`、`RRGGBB` 或 `rgb(r, g, b)`（逗号或空白分隔，通道 0..=255）。
+fn parse_color(text: &str) -> Option<Rgb> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Some(hex) = text.strip_prefix('#') {
+        return parse_hex(hex);
+    }
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return parse_hex(hex);
+    }
+    let lower = text.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("rgb") {
+        let inner = rest.trim_start().strip_prefix('(')?.strip_suffix(')')?;
+        let parts: Vec<&str> = inner
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        let mut channels = [0u8; 3];
+        for (slot, part) in channels.iter_mut().zip(parts) {
+            let value: u16 = part.parse().ok()?;
+            if value > 255 {
+                return None;
+            }
+            *slot = value as u8;
+        }
+        return Some(Rgb::new(channels[0], channels[1], channels[2]));
+    }
+    parse_hex(text)
 }
 
-impl ColorExtension {
+fn parse_hex(hex: &str) -> Option<Rgb> {
+    match hex.len() {
+        3 => {
+            let mut channels = [0u8; 3];
+            for (slot, ch) in channels.iter_mut().zip(hex.chars()) {
+                *slot = ch.to_digit(16)? as u8 * 17;
+            }
+            Some(Rgb::new(channels[0], channels[1], channels[2]))
+        }
+        6 => u32::from_str_radix(hex, 16).ok().map(Rgb::from_hex),
+        _ => None,
+    }
+}
+
+/// 从 `ctx.query()` 解析初始颜色：先整体匹配，再尝试第一个词（如 `color #ff8800`）。
+fn parse_query_color(query: &str) -> Option<Rgb> {
+    let query = query.trim();
+    parse_color(query).or_else(|| query.split_whitespace().next().and_then(parse_color))
+}
+
+// ---------------------------------------------------------------------------
+// Plugin state
+// ---------------------------------------------------------------------------
+
+struct ColorPlugin {
+    color: Rgb,
+    /// 最近复制的格式行（键 + 复制时刻），短暂高亮。
+    copied: Option<(&'static str, Instant)>,
+    /// SplitMix64 随机种子。
+    seed: u64,
+    /// 是否已在首帧解析 `ctx.query()` 里的初始颜色。
+    query_parsed: bool,
+    /// 「自定义 HEX」输入框内容。
+    hex_input: String,
+    /// 输入框里的色值是否无效（仅在点击「应用」/回车后置位）。
+    hex_error: bool,
+}
+
+impl ColorPlugin {
+    fn new() -> Self {
+        let color = Rgb::from_hex(START_COLOR);
+        Self {
+            color,
+            copied: None,
+            seed: Self::reseed(),
+            query_parsed: false,
+            hex_input: color.hex(),
+            hex_error: false,
+        }
+    }
+
     fn reseed() -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -236,8 +314,16 @@ impl ColorExtension {
             .unwrap_or(0x9E37_79B9_7F4A_7C15)
     }
 
+    /// 用新颜色替换当前颜色，并同步输入框、清除复制/错误状态。
+    fn set_color(&mut self, color: Rgb) {
+        self.color = color;
+        self.hex_input = color.hex();
+        self.copied = None;
+        self.hex_error = false;
+    }
+
+    /// SplitMix64：足够均匀的随机色，避免引入额外依赖。
     fn random_color(&mut self) -> Rgb {
-        // SplitMix64: good enough for picking pleasant random colours.
         self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.seed;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -249,467 +335,461 @@ impl ColorExtension {
         Rgb::from_hsv(h, s, v)
     }
 
+    /// R/G/B 通道微调（`delta = ±8`），结果钳在 0..=255。
     fn adjust_channel(&mut self, channel: u8, delta: i32) {
         let apply = |value: u8| (value as i32 + delta).clamp(0, 255) as u8;
-        match channel {
-            0 => self.color.r = apply(self.color.r),
-            1 => self.color.g = apply(self.color.g),
-            _ => self.color.b = apply(self.color.b),
-        }
+        let color = match channel {
+            0 => Rgb::new(apply(self.color.r), self.color.g, self.color.b),
+            1 => Rgb::new(self.color.r, apply(self.color.g), self.color.b),
+            _ => Rgb::new(self.color.r, self.color.g, apply(self.color.b)),
+        };
+        self.set_color(color);
     }
 
-    fn copy_value(&mut self, key: &'static str, value: String, cx: &mut Context<Self>) {
-        self.host.copy_to_clipboard(cx, value);
-        self.copied = Some(key);
-        self.host.notify(cx);
-        cx.spawn(async move |weak, cx| {
-            cx.background_executor().timer(Duration::from_millis(1500)).await;
-            let _ = weak.update(cx, |ext, cx| {
-                if ext.copied == Some(key) {
-                    ext.copied = None;
-                    ext.host.notify(cx);
-                }
-            });
-        })
-        .detach();
+    /// 五种编码行：(键, 当前文本)。
+    fn format_rows(&self) -> [(&'static str, String); 5] {
+        [
+            ("HEX", self.color.hex()),
+            ("RGB", self.color.rgb_css()),
+            ("HSL", self.color.hsl_css()),
+            ("HSV", self.color.hsv_css()),
+            ("CMYK", self.color.cmyk_css()),
+        ]
     }
-}
-
-impl Extension for ColorExtension {
-    fn new(_cx: &mut Context<Self>, host: &ExtensionHost) -> Self {
-        Self {
-            host: host.clone(),
-            color: Rgb::from_hex(START_COLOR),
-            copied: None,
-            seed: Self::reseed(),
-        }
-    }
-
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let color = self.color;
-        let contrast_white = color.contrast(Rgb::new(255, 255, 255));
-        let contrast_black = color.contrast(Rgb::new(0, 0, 0));
-        // Pick whichever ink gives the preview text better contrast.
-        let dark_text = contrast_black >= contrast_white;
-        let fg = if dark_text { rgb(0x0B1020) } else { rgb(0xFFFFFF) };
-        let fg_chip = if dark_text { rgba(0x0B102024) } else { rgba(0xFFFFFF26) };
-
-        // ---- Header --------------------------------------------------------
-        let header = div()
-            .h(px(28.))
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .child(div().size(px(10.)).rounded_full().bg(color.as_rgba()))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_primary())
-                            .child("色彩工作台"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(text_dim())
-                            .child("HEX · RGB · HSL · HSV · CMYK"),
-                    ),
-            )
-            .child(
-                div()
-                    .id("color-random")
-                    .h(px(28.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .bg(white(0x0A))
-                    .border_1()
-                    .border_color(white(0x16))
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(text_muted())
-                    .cursor_pointer()
-                    .hover(|style| style.bg(white(0x16)).text_color(text_primary()))
-                    .active(|style| style.opacity(0.85))
-                    .child("随机配色")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                        this.color = this.random_color();
-                        this.copied = None;
-                        this.host.notify(cx);
-                    })),
-            );
-
-        // ---- Preview -------------------------------------------------------
-        let preview = div()
-            .h_full()
-            .w(px(228.))
-            .flex_none()
-            .rounded(px(18.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(white(0x1E))
-            .bg(color.as_rgba())
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .p(px(14.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .h(px(22.))
-                                    .px(px(8.))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .bg(fg_chip)
-                                    .text_size(px(10.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(fg)
-                                    .child("实时预览"),
-                            )
-                            .child(
-                                div()
-                                    .font_family("Consolas")
-                                    .text_size(px(10.5))
-                                    .text_color(fg)
-                                    .child(format!(
-                                        "白 {:.1} · 黑 {:.1}",
-                                        contrast_white, contrast_black
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.))
-                            .child(
-                                div()
-                                    .font_family("Consolas")
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_size(px(23.))
-                                    .text_color(fg)
-                                    .child(color.hex()),
-                            )
-                            .child(
-                                div()
-                                    .font_family("Consolas")
-                                    .text_size(px(11.5))
-                                    .text_color(fg)
-                                    .child(color.rgb_css()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(fg)
-                                    .child(format!(
-                                        "对比度  白字 {:.1}:1  黑字 {:.1}:1",
-                                        contrast_white, contrast_black
-                                    )),
-                            ),
-                    ),
-            );
-
-        // ---- Encoded formats (click to copy) -------------------------------
-        let formats: [(&'static str, &'static str, String); 5] = [
-            ("HEX", "HEX", color.hex()),
-            ("RGB", "RGB", color.rgb_css()),
-            ("HSL", "HSL", color.hsl_css()),
-            ("HSV", "HSV", color.hsv_css()),
-            ("CMYK", "CMYK", color.cmyk_css()),
-        ];
-        let mut format_rows = div().flex().flex_col().gap(px(8.)).w_full();
-        for (key, label, value) in formats {
-            let copied = self.copied == Some(key);
-            let click_value = value.clone();
-            format_rows = format_rows.child(
-                div()
-                    .id(SharedString::from(format!("color-fmt-{key}")))
-                    .h(px(44.))
-                    .w_full()
-                    .px(px(12.))
-                    .rounded(px(11.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .bg(if copied { rgba(0x22D3EE1C) } else { white(0x06) })
-                    .border_1()
-                    .border_color(if copied {
-                        rgba(0x22D3EE55)
-                    } else {
-                        white(0x0C)
-                    })
-                    .cursor_pointer()
-                    .when(!copied, |el| {
-                        el.hover(|style| style.bg(white(0x10)).border_color(white(0x1E)))
-                    })
-                    .active(|style| style.opacity(0.85))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.copy_value(key, click_value.clone(), cx);
-                    }))
-                    .child(
-                        div()
-                            .w(px(42.))
-                            .flex_none()
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if copied { cyan() } else { text_dim() })
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .font_family("Consolas")
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_primary())
-                            .truncate()
-                            .child(value),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if copied { cyan() } else { text_dim() })
-                            .child(if copied { "已复制" } else { "复制" }),
-                    ),
-            );
-        }
-
-        // ---- RGB fine tuning ----------------------------------------------
-        let mut channels = div()
-            .h(px(40.))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(text_dim())
-                    .child("RGB 微调"),
-            );
-        for (index, label, channel_hex, value) in [
-            (0u8, "R", 0xFB7185u32, color.r),
-            (1u8, "G", 0x34D399u32, color.g),
-            (2u8, "B", 0x7C9CFFu32, color.b),
-        ] {
-            let dec_id = SharedString::from(format!("color-ch{index}-dec"));
-            let inc_id = SharedString::from(format!("color-ch{index}-inc"));
-            channels = channels.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h(px(34.))
-                    .px(px(6.))
-                    .rounded(px(10.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(4.))
-                    .bg(white(0x05))
-                    .border_1()
-                    .border_color(white(0x0C))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(12.))
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(channel_hex))
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .id(dec_id)
-                            .size(px(22.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(white(0x0C))
-                            .border_1()
-                            .border_color(white(0x10))
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_muted())
-                            .cursor_pointer()
-                            .hover(|style| style.bg(white(0x1A)).text_color(text_primary()))
-                            .child("−")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.adjust_channel(index, -8);
-                                this.copied = None;
-                                this.host.notify(cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(26.))
-                            .flex()
-                            .justify_center()
-                            .font_family("Consolas")
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_primary())
-                            .child(value.to_string()),
-                    )
-                    .child(
-                        div()
-                            .id(inc_id)
-                            .size(px(22.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(white(0x0C))
-                            .border_1()
-                            .border_color(white(0x10))
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_muted())
-                            .cursor_pointer()
-                            .hover(|style| style.bg(white(0x1A)).text_color(text_primary()))
-                            .child("+")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.adjust_channel(index, 8);
-                                this.copied = None;
-                                this.host.notify(cx);
-                            })),
-                    ),
-            );
-        }
-
-        // ---- Preset palette -------------------------------------------------
-        let mut palette_row_a = div().flex().gap(px(6.)).w_full();
-        let mut palette_row_b = div().flex().gap(px(6.)).w_full();
-        for (index, hex) in PALETTE.into_iter().enumerate() {
-            let swatch_color = Rgb::from_hex(hex);
-            let selected = swatch_color == color;
-            let swatch = div()
-                .id(SharedString::from(format!("color-swatch-{hex:06X}")))
-                .flex_1()
-                .h(px(28.))
-                .rounded(px(8.))
-                .bg(rgb(hex))
-                .border_1()
-                .border_color(if selected { white(0xEB) } else { white(0x14) })
-                .cursor_pointer()
-                .hover(|style| style.border_color(white(0x66)))
-                .active(|style| style.opacity(0.85))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                    this.color = swatch_color;
-                    this.copied = None;
-                    this.host.notify(cx);
-                }));
-            if index < 8 {
-                palette_row_a = palette_row_a.child(swatch);
-            } else {
-                palette_row_b = palette_row_b.child(swatch);
-            }
-        }
-        let palette = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text_dim())
-                            .child("预设色板"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(text_dim())
-                            .child("点击色块切换颜色"),
-                    ),
-            )
-            .child(palette_row_a)
-            .child(palette_row_b);
-
-        let details = div()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(format_rows)
-            .child(channels)
-            .child(palette);
-
-        let main = div()
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
-            .flex()
-            .gap(px(14.))
-            .child(preview)
-            .child(details);
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .px(px(10.))
-            .py(px(8.))
-            .child(header)
-            .child(main)
-    }
-}
-
-export_extension! {
-    extension: ColorExtension,
-    id: "kite.color",
-    name: "色彩转换",
-    version: "0.2.1",
-    author: "Kite",
-    description: "色彩编码转换与查看器：HEX / RGB / HSL / HSV / CMYK 实时互转，支持色板、随机配色与对比度预览",
-    icon: "icons/palette.svg",
-    accent: ROSE,
-    commands: [
-        {
-            keyword: "color",
-            keywords: "colour,kitecolor,颜色,取色,调色,配色,色彩,色值,颜色转换,se,ys,ysz,yszh",
-            title: "色彩转换",
-            subtitle: "HEX / RGB / HSL / HSV / CMYK 转换与预览",
-            icon: "icons/palette.svg",
-            accent: ROSE,
-        }
-    ],
 }
 
 // ---------------------------------------------------------------------------
-// Tests (run with `cargo test -p kite-ext-color`)
+// Plugin implementation
+// ---------------------------------------------------------------------------
+
+impl Plugin for ColorPlugin {
+    const ID: &'static str = "kite.color";
+    const NAME: &'static str = "色彩转换";
+    const KEYWORD: &'static str = "color";
+    const DESCRIPTION: &'static str = "色彩编码转换与查看器：HEX / RGB / HSL / HSV / CMYK 实时互转，支持色板、随机配色与对比度预览";
+    const VERSION: &'static str = "0.2.0";
+
+    fn new(_host: &HostApi) -> Self {
+        Self::new()
+    }
+
+    fn ui(&mut self, ui: &mut Ui<'_>, ctx: &mut PluginCtx<'_>) {
+        let now = Instant::now();
+
+        // 首帧：尝试把 `color #ff8800` / `color rgb(255, 136, 0)` 里的参数当初始颜色。
+        if !self.query_parsed {
+            self.query_parsed = true;
+            if let Some(color) = parse_query_color(ctx.query()) {
+                self.set_color(color);
+            }
+        }
+
+        // 「已复制」高亮到期后清除，并安排一次重绘把高亮撤掉。
+        if let Some((_, at)) = self.copied {
+            if now.saturating_duration_since(at) >= COPY_NOTICE {
+                self.copied = None;
+            } else {
+                let wait = (at + COPY_NOTICE).saturating_duration_since(now);
+                if !wait.is_zero() {
+                    ui.request_repaint_after(wait);
+                }
+            }
+        }
+
+        let theme = ui.theme();
+        let color = self.color;
+        let copied_key = self.copied.map(|(key, _)| key);
+        let contrast_white = color.contrast(Rgb::new(255, 255, 255));
+        let contrast_black = color.contrast(Rgb::new(0, 0, 0));
+        // 预览文字：在白字与黑字里选对比度更高的一个，保证可读性。
+        let dark_text = contrast_black >= contrast_white;
+        let fg = if dark_text {
+            Color::hex(0x0B1020)
+        } else {
+            Color::hex(0xFFFFFF)
+        };
+        let fg_chip = fg.alpha(if dark_text { 0.14 } else { 0.18 });
+        let hex_error = self.hex_error;
+        let formats = self.format_rows();
+        // 把输入框移出 `self`，避免在闭包里同时借用 `self` 的多个字段。
+        let mut hex_input = std::mem::take(&mut self.hex_input);
+
+        // 本帧交互结果（在声明完界面后统一应用）。
+        let mut copy_click: Option<(&'static str, String)> = None;
+        let mut random_click = false;
+        let mut swatch_click: Option<Rgb> = None;
+        let mut channel_change: Option<(u8, i32)> = None;
+        let mut hex_apply = false;
+        let mut hex_changed = false;
+
+        ui.column().w_fill().h_fill().gap(10).children(|ui| {
+            // ---- Header -------------------------------------------------
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    ui.row().items_center().gap(9).children(|ui| {
+                        ui.canvas(12, 12).paint(|p| {
+                            p.rounded(Rect::new(0.0, 0.0, 12.0, 12.0), 6.0, color.as_color());
+                        });
+                        ui.text("色彩工作台")
+                            .text_size(14.0)
+                            .font_semibold()
+                            .text_color(theme.foreground);
+                        ui.text("HEX · RGB · HSL · HSV · CMYK")
+                            .text_size(10.5)
+                            .font_medium()
+                            .text_color(theme.muted_foreground);
+                    });
+                    if ui
+                        .button("随机配色")
+                        .outline()
+                        .small()
+                        .icon(IconName::Shuffle)
+                        .tooltip("生成一个协调的随机颜色")
+                        .clicked()
+                    {
+                        random_click = true;
+                    }
+                });
+
+            // ---- Main: preview swatch + encoded formats -----------------
+            ui.row()
+                .w_fill()
+                .h_fill()
+                .items_stretch()
+                .gap(COLUMN_GAP)
+                .children(|ui| {
+                    // Preview: the selected colour itself is the background.
+                    ui.container(
+                        Style::column()
+                            .w(PREVIEW_WIDTH)
+                            .h_fill()
+                            .p(14)
+                            .gap(8)
+                            .rounded(16)
+                            .bg(color.as_color())
+                            .border(1, theme.border)
+                            .justify_between()
+                            .overflow_hidden(),
+                    )
+                    .children(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .children(|ui| {
+                                ui.container(
+                                    Style::row()
+                                        .h(22)
+                                        .px(8)
+                                        .items_center()
+                                        .rounded(11)
+                                        .bg(fg_chip),
+                                )
+                                .children(|ui| {
+                                    ui.text("实时预览")
+                                        .text_size(10.0)
+                                        .font_medium()
+                                        .text_color(fg);
+                                });
+                                ui.text(format!(
+                                    "白 {:.1} · 黑 {:.1}",
+                                    contrast_white, contrast_black
+                                ))
+                                .mono()
+                                .text_size(10.5)
+                                .text_color(fg);
+                            });
+
+                        ui.column().gap(5).children(|ui| {
+                            ui.text(color.hex())
+                                .mono()
+                                .font_bold()
+                                .text_size(23.0)
+                                .text_color(fg);
+                            ui.text(color.rgb_css())
+                                .mono()
+                                .text_size(11.5)
+                                .text_color(fg);
+                            ui.text(format!(
+                                "对比度  白字 {:.1}:1  黑字 {:.1}:1",
+                                contrast_white, contrast_black
+                            ))
+                            .text_size(10.0)
+                            .text_color(fg);
+                        });
+                    });
+
+                    // Details column. `min_w(0)` lets the row shrink it to the
+                    // remaining width instead of its (wider) min-content width.
+                    ui.column()
+                        .w_fill()
+                        .min_w(0.0)
+                        .h_fill()
+                        .gap(10)
+                        .children(|ui| {
+                            // Encoded formats: click a row to copy.
+                            for (key, value) in &formats {
+                                let key = *key;
+                                let copied = copied_key == Some(key);
+                                let row_bg = if copied {
+                                    theme.accent.alpha(0.14)
+                                } else {
+                                    theme.surface
+                                };
+                                let row_border = if copied {
+                                    theme.accent.alpha(0.45)
+                                } else {
+                                    theme.border
+                                };
+                                let (_, row) = ui
+                                    .container(
+                                        Style::row()
+                                            .w_fill()
+                                            .h(44)
+                                            .px(12)
+                                            .items_center()
+                                            .gap(10)
+                                            .rounded(11)
+                                            .bg(row_bg)
+                                            .border(1, row_border),
+                                    )
+                                    .hover(move |s| {
+                                        s.bg(theme.muted).border(1, theme.border_strong)
+                                    })
+                                    .active(move |s| s.opacity(0.85))
+                                    .children_with_response(|ui| {
+                                        ui.text(key)
+                                            .w(42)
+                                            .text_size(10.5)
+                                            .font_semibold()
+                                            .text_color(if copied {
+                                                theme.accent
+                                            } else {
+                                                theme.muted_foreground
+                                            });
+                                        ui.text(value)
+                                            .mono()
+                                            .font_semibold()
+                                            .text_size(13.0)
+                                            .text_color(theme.foreground)
+                                            .w_fill()
+                                            .truncate();
+                                        ui.text(if copied { "已复制" } else { "复制" })
+                                            .text_size(10.5)
+                                            .font_medium()
+                                            .text_color(if copied {
+                                                theme.accent
+                                            } else {
+                                                theme.muted_foreground
+                                            });
+                                    });
+                                if row.hovered() {
+                                    ui.set_cursor(CursorIcon::Pointer);
+                                }
+                                if row.clicked() {
+                                    copy_click = Some((key, value.clone()));
+                                }
+                            }
+
+                            // ---- R/G/B fine tuning --------------------------
+                            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                                ui.text("RGB 微调")
+                                    .w(52)
+                                    .text_size(10.5)
+                                    .font_semibold()
+                                    .text_color(theme.muted_foreground);
+                                for (index, label, band, value) in [
+                                    (0u8, "R", theme.danger, color.r),
+                                    (1u8, "G", theme.success, color.g),
+                                    (2u8, "B", theme.accent, color.b),
+                                ] {
+                                    ui.container(
+                                        Style::row()
+                                            .w(Sizing::FILL)
+                                            .h(38)
+                                            .px(7)
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(3)
+                                            .rounded(10)
+                                            .bg(theme.surface)
+                                            .border(1, theme.border),
+                                    )
+                                    .children(|ui| {
+                                        ui.text(label).text_size(11.5).font_bold().text_color(band);
+                                        if ui
+                                            .button(format!("{label} 通道减 8"))
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::Minus)
+                                            .icon_only()
+                                            .tooltip(format!("{label} 通道减 8"))
+                                            .clicked()
+                                        {
+                                            channel_change = Some((index, -8));
+                                        }
+                                        ui.text(value.to_string())
+                                            .mono()
+                                            .font_semibold()
+                                            .text_size(12.0)
+                                            .text_color(theme.foreground);
+                                        if ui
+                                            .button(format!("{label} 通道加 8"))
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::Plus)
+                                            .icon_only()
+                                            .tooltip(format!("{label} 通道加 8"))
+                                            .clicked()
+                                        {
+                                            channel_change = Some((index, 8));
+                                        }
+                                    });
+                                }
+                            });
+
+                            // ---- Preset palette ----------------------------
+                            ui.column().w_fill().gap(6).children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .justify_between()
+                                    .children(|ui| {
+                                        ui.text("预设色板")
+                                            .text_size(10.5)
+                                            .font_semibold()
+                                            .text_color(theme.muted_foreground);
+                                        ui.text("点击色块切换颜色")
+                                            .text_size(10.0)
+                                            .text_color(theme.muted_foreground);
+                                    });
+                                for row_start in [0usize, 8] {
+                                    ui.row().w_fill().gap(6).children(|ui| {
+                                        for hex in &PALETTE[row_start..row_start + 8] {
+                                            let swatch = Rgb::from_hex(*hex);
+                                            let swatch_color = swatch.as_color();
+                                            let selected = swatch == color;
+                                            let resp =
+                                                ui.canvas(Sizing::FILL, 28).rounded(8).paint(|p| {
+                                                    let (w, h) = p.size();
+                                                    let hovered = p.response().hovered();
+                                                    if selected {
+                                                        // Selected: a thick theme-foreground ring around the swatch.
+                                                        p.rounded(
+                                                            Rect::new(0.0, 0.0, w, h),
+                                                            8.0,
+                                                            theme.foreground,
+                                                        );
+                                                        p.rounded(
+                                                            Rect::new(2.0, 2.0, w - 4.0, h - 4.0),
+                                                            6.0,
+                                                            swatch_color,
+                                                        );
+                                                    } else {
+                                                        let edge = if hovered {
+                                                            theme.border_strong
+                                                        } else {
+                                                            theme.border
+                                                        };
+                                                        p.rounded(
+                                                            Rect::new(0.0, 0.0, w, h),
+                                                            8.0,
+                                                            edge,
+                                                        );
+                                                        p.rounded(
+                                                            Rect::new(1.0, 1.0, w - 2.0, h - 2.0),
+                                                            7.0,
+                                                            swatch_color,
+                                                        );
+                                                    }
+                                                });
+                                            if resp.hovered() {
+                                                ui.set_cursor(CursorIcon::Pointer);
+                                            }
+                                            if resp.clicked() {
+                                                swatch_click = Some(swatch);
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+
+                            // ---- Custom HEX / rgb(...) input ---------------
+                            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                                ui.text("自定义 HEX")
+                                    .text_size(10.5)
+                                    .font_semibold()
+                                    .text_color(theme.muted_foreground);
+                                let input = ui
+                                    .text_input(&mut hex_input)
+                                    .placeholder("#7C9CFF 或 rgb(124, 156, 255)")
+                                    .mono()
+                                    .small()
+                                    .w_fill()
+                                    .clearable()
+                                    .response();
+                                if input.changed() {
+                                    hex_changed = true;
+                                }
+                                if input.submitted() {
+                                    hex_apply = true;
+                                }
+                                if ui
+                                    .button("应用")
+                                    .outline()
+                                    .small()
+                                    .tooltip("应用输入的色值（也可以按回车）")
+                                    .clicked()
+                                {
+                                    hex_apply = true;
+                                }
+                            });
+                            if hex_error {
+                                ui.text(
+                                    "无法识别该色值：请输入 #RRGGBB、#RGB 或 rgb(r, g, b)（0–255）",
+                                )
+                                .text_size(10.0)
+                                .text_color(theme.danger);
+                            }
+                        });
+                });
+        });
+
+        // ---- Apply interactions after the tree is declared ------------------
+        self.hex_input = hex_input;
+        if hex_changed {
+            self.hex_error = false;
+        }
+        if hex_apply {
+            match parse_color(&self.hex_input) {
+                Some(color) => self.set_color(color),
+                None => self.hex_error = true,
+            }
+        }
+        if random_click {
+            let color = self.random_color();
+            self.set_color(color);
+        }
+        if let Some(swatch) = swatch_click {
+            self.set_color(swatch);
+        }
+        if let Some((channel, delta)) = channel_change {
+            self.adjust_channel(channel, delta);
+        }
+        if let Some((key, value)) = copy_click {
+            ctx.copy_text(&value);
+            self.copied = Some((key, now));
+        }
+    }
+}
+
+export_plugin!(ColorPlugin);
+
+// ---------------------------------------------------------------------------
+// Tests (`cargo test`)
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -756,5 +836,99 @@ mod tests {
         let black = Rgb::new(0, 0, 0);
         assert!((white.contrast(black) - 21.0).abs() < 0.01);
         assert!((white.contrast(white) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn parses_hex_inputs() {
+        assert_eq!(parse_color("#7C9CFF"), Some(Rgb::new(124, 156, 255)));
+        assert_eq!(parse_color("7c9cff"), Some(Rgb::new(124, 156, 255)));
+        assert_eq!(parse_color("0x7C9CFF"), Some(Rgb::new(124, 156, 255)));
+        assert_eq!(parse_color("#fff"), Some(Rgb::new(255, 255, 255)));
+        assert_eq!(parse_color("  #0a0b0c  "), Some(Rgb::new(10, 11, 12)));
+        assert_eq!(parse_color("#12345"), None);
+        assert_eq!(parse_color("#GGGGGG"), None);
+        assert_eq!(parse_color(""), None);
+        assert_eq!(parse_color("tomato"), None);
+    }
+
+    #[test]
+    fn parses_rgb_inputs() {
+        assert_eq!(
+            parse_color("rgb(124, 156, 255)"),
+            Some(Rgb::new(124, 156, 255))
+        );
+        assert_eq!(
+            parse_color("RGB(124 156 255)"),
+            Some(Rgb::new(124, 156, 255))
+        );
+        assert_eq!(parse_color("rgb(0,0,0)"), Some(Rgb::new(0, 0, 0)));
+        assert_eq!(parse_color("rgb(256, 0, 0)"), None);
+        assert_eq!(parse_color("rgb(1, 2)"), None);
+        assert_eq!(parse_color("rgb(a, b, c)"), None);
+    }
+
+    #[test]
+    fn initial_colour_can_come_from_the_query() {
+        assert_eq!(parse_query_color("#ff8800"), Some(Rgb::new(255, 136, 0)));
+        assert_eq!(
+            parse_query_color("rgb(255, 136, 0)"),
+            Some(Rgb::new(255, 136, 0))
+        );
+        assert_eq!(
+            parse_query_color("#ff8800 extra"),
+            Some(Rgb::new(255, 136, 0))
+        );
+        assert_eq!(parse_query_color("not a colour"), None);
+        assert_eq!(parse_query_color(""), None);
+    }
+
+    #[test]
+    fn channel_adjustment_clamps_to_the_rgb_gamut() {
+        let mut plugin = ColorPlugin::new();
+        plugin.set_color(Rgb::new(250, 4, 128));
+        plugin.adjust_channel(0, 8);
+        assert_eq!(plugin.color.r, 255);
+        assert_eq!(plugin.hex_input, "#FF0480");
+        plugin.adjust_channel(1, -8);
+        assert_eq!(plugin.color.g, 0);
+        plugin.adjust_channel(2, 8);
+        assert_eq!(plugin.color.b, 136);
+        assert_eq!(plugin.color, Rgb::new(255, 0, 136));
+        // An out-of-range channel index falls back to B.
+        plugin.adjust_channel(9, -8);
+        assert_eq!(plugin.color.b, 128);
+    }
+
+    #[test]
+    fn setting_a_colour_syncs_the_hex_input() {
+        let mut plugin = ColorPlugin::new();
+        plugin.copied = Some(("HEX", Instant::now()));
+        plugin.hex_error = true;
+        plugin.set_color(Rgb::new(0x12, 0x34, 0x56));
+        assert_eq!(plugin.hex_input, "#123456");
+        assert_eq!(plugin.color, Rgb::new(0x12, 0x34, 0x56));
+        assert!(plugin.copied.is_none());
+        assert!(!plugin.hex_error);
+    }
+
+    #[test]
+    fn random_colours_stay_inside_the_gamut_and_change() {
+        let mut plugin = ColorPlugin::new();
+        let first = plugin.random_color();
+        let second = plugin.random_color();
+        assert_ne!(first, second);
+        // 饱和度 42%..87%、明度 60%..98%：不会太灰也不会太暗。
+        let (_, s, v) = first.hsv();
+        assert!((0.41..=0.88).contains(&s));
+        assert!((0.59..=0.99).contains(&v));
+    }
+
+    #[test]
+    fn palette_has_sixteen_distinct_swatches() {
+        let mut seen = PALETTE.to_vec();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 16);
+        assert!(PALETTE.contains(&START_COLOR));
     }
 }
