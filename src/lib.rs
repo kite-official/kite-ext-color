@@ -16,7 +16,7 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cpui::{Color, CursorIcon, IconName, Rect, Sizing, Style, Ui};
+use cpui::{Color, CursorIcon, Rect, Sizing, Style, Theme, Ui};
 use kite_sdk::{HostApi, Plugin, PluginCtx, export_plugin};
 
 // ---------------------------------------------------------------------------
@@ -36,7 +36,43 @@ const COPY_NOTICE: Duration = Duration::from_millis(1600);
 /// 预览与详情栏之间的间距。
 const COLUMN_GAP: f32 = 14.0;
 /// 预览色块宽度。
-const PREVIEW_WIDTH: f32 = 240.0;
+const PREVIEW_WIDTH: f32 = 228.0;
+
+/// 旧版 `theme::white(alpha)`：深色主题叠白、浅色主题叠墨，保底可读。
+fn overlay(theme: &Theme, alpha: u8) -> Color {
+    if theme.is_dark() {
+        Color::hex(0xFFFFFF).alpha(alpha as f32 / 255.0)
+    } else {
+        Color::hex(0x1B2440).alpha((alpha as f32 / 255.0) * 0.9)
+    }
+}
+
+/// 旧版 `text_dim()`：标签、提示与「复制」等暗色说明文字。
+fn dim(theme: &Theme) -> Color {
+    if theme.is_dark() {
+        Color::hex(0x5F6880)
+    } else {
+        Color::hex(0x8A93AA)
+    }
+}
+
+/// 旧版 `text_muted()`：深色主题沿用旧 Kite 的 #8D96AD，浅色主题用主题次级文字色。
+fn text_muted(theme: &Theme) -> Color {
+    if theme.is_dark() {
+        Color::hex(0x8D96AD)
+    } else {
+        theme.muted_foreground
+    }
+}
+
+/// 旧版复制成功高亮色（青）；浅色主题换成更深的青色以保证对比度。
+fn copy_highlight(theme: &Theme) -> Color {
+    if theme.is_dark() {
+        Color::hex(0x22D3EE)
+    } else {
+        Color::hex(0x0E7490)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Color model and conversions (pure logic, covered by `cargo test`)
@@ -367,7 +403,7 @@ impl Plugin for ColorPlugin {
     const NAME: &'static str = "色彩转换";
     const KEYWORD: &'static str = "color";
     const DESCRIPTION: &'static str = "色彩编码转换与查看器：HEX / RGB / HSL / HSV / CMYK 实时互转，支持色板、随机配色与对比度预览";
-    const VERSION: &'static str = "0.2.0";
+    const VERSION: &'static str = "0.2.1";
 
     fn new(_host: &HostApi) -> Self {
         Self::new()
@@ -408,7 +444,12 @@ impl Plugin for ColorPlugin {
         } else {
             Color::hex(0xFFFFFF)
         };
-        let fg_chip = fg.alpha(if dark_text { 0.14 } else { 0.18 });
+        // 旧版 fg_chip：深色字 0x0B1020 @ 0x24，浅色字 0xFFFFFF @ 0x26。
+        let fg_chip = fg.alpha(if dark_text {
+            0x24 as f32 / 255.0
+        } else {
+            0x26 as f32 / 255.0
+        });
         let hex_error = self.hex_error;
         let formats = self.format_rows();
         // 把输入框移出 `self`，避免在闭包里同时借用 `self` 的多个字段。
@@ -424,32 +465,51 @@ impl Plugin for ColorPlugin {
 
         ui.column().w_fill().h_fill().gap(10).children(|ui| {
             // ---- Header -------------------------------------------------
+            // 旧版 28px 高标题行：10px 彩色圆点 + 13.5px 半粗标题 + 10.5px 暗色格式说明，
+            // 右侧为 28px 高、12px 横向内边距的无图标「随机配色」胶囊。
             ui.row()
                 .w_fill()
+                .h(28)
                 .items_center()
                 .justify_between()
                 .children(|ui| {
                     ui.row().items_center().gap(9).children(|ui| {
-                        ui.canvas(12, 12).paint(|p| {
-                            p.rounded(Rect::new(0.0, 0.0, 12.0, 12.0), 6.0, color.as_color());
+                        ui.canvas(10, 10).paint(|p| {
+                            p.rounded(Rect::new(0.0, 0.0, 10.0, 10.0), 5.0, color.as_color());
                         });
                         ui.text("色彩工作台")
-                            .text_size(14.0)
+                            .text_size(13.5)
                             .font_semibold()
                             .text_color(theme.foreground);
                         ui.text("HEX · RGB · HSL · HSV · CMYK")
                             .text_size(10.5)
                             .font_medium()
-                            .text_color(theme.muted_foreground);
+                            .text_color(dim(&theme));
                     });
-                    if ui
-                        .button("随机配色")
-                        .outline()
-                        .small()
-                        .icon(IconName::Shuffle)
-                        .tooltip("生成一个协调的随机颜色")
-                        .clicked()
-                    {
+                    let (_, resp) = ui
+                        .container(
+                            Style::row()
+                                .h(28)
+                                .px(12)
+                                .items_center()
+                                .justify_center()
+                                .rounded(999.0)
+                                .bg(overlay(&theme, 0x0A))
+                                .border(1, overlay(&theme, 0x16)),
+                        )
+                        .hover(move |s| s.bg(overlay(&theme, 0x16)))
+                        .active(|s| s.opacity(0.85))
+                        .children_with_response(|ui| {
+                            ui.text("随机配色")
+                                .text_size(11.5)
+                                .font_medium()
+                                .text_color(text_muted(&theme));
+                        });
+                    ui.tooltip(&resp, "生成一个协调的随机颜色");
+                    if resp.hovered() {
+                        ui.set_cursor(CursorIcon::Pointer);
+                    }
+                    if resp.clicked() {
                         random_click = true;
                     }
                 });
@@ -467,10 +527,9 @@ impl Plugin for ColorPlugin {
                             .w(PREVIEW_WIDTH)
                             .h_fill()
                             .p(14)
-                            .gap(8)
-                            .rounded(16)
+                            .rounded(18)
                             .bg(color.as_color())
-                            .border(1, theme.border)
+                            .border(1, overlay(&theme, 0x1E))
                             .justify_between()
                             .overflow_hidden(),
                     )
@@ -530,77 +589,87 @@ impl Plugin for ColorPlugin {
                         .h_fill()
                         .gap(10)
                         .children(|ui| {
-                            // Encoded formats: click a row to copy.
-                            for (key, value) in &formats {
-                                let key = *key;
-                                let copied = copied_key == Some(key);
-                                let row_bg = if copied {
-                                    theme.accent.alpha(0.14)
-                                } else {
-                                    theme.surface
-                                };
-                                let row_border = if copied {
-                                    theme.accent.alpha(0.45)
-                                } else {
-                                    theme.border
-                                };
-                                let (_, row) = ui
-                                    .container(
-                                        Style::row()
-                                            .w_fill()
-                                            .h(44)
-                                            .px(12)
-                                            .items_center()
-                                            .gap(10)
-                                            .rounded(11)
-                                            .bg(row_bg)
-                                            .border(1, row_border),
-                                    )
-                                    .hover(move |s| {
-                                        s.bg(theme.muted).border(1, theme.border_strong)
-                                    })
-                                    .active(move |s| s.opacity(0.85))
-                                    .children_with_response(|ui| {
-                                        ui.text(key)
-                                            .w(42)
-                                            .text_size(10.5)
-                                            .font_semibold()
-                                            .text_color(if copied {
-                                                theme.accent
+                            // Encoded formats: click a row to copy。旧版是独立的一组 5 行：
+                            // 每行 44px 高、圆角 11、行距 8px（与下方 RGB/色板的大间距 10px 区分）。
+                            ui.column().w_fill().gap(8).children(|ui| {
+                                for (key, value) in &formats {
+                                    let key = *key;
+                                    let copied = copied_key == Some(key);
+                                    let highlight = copy_highlight(&theme);
+                                    let row_bg = if copied {
+                                        highlight.alpha(0x1C as f32 / 255.0)
+                                    } else {
+                                        overlay(&theme, 0x06)
+                                    };
+                                    let row_border = if copied {
+                                        highlight.alpha(0x55 as f32 / 255.0)
+                                    } else {
+                                        overlay(&theme, 0x0C)
+                                    };
+                                    let (_, row) = ui
+                                        .container(
+                                            Style::row()
+                                                .w_fill()
+                                                .h(44)
+                                                .px(12)
+                                                .items_center()
+                                                .gap(10)
+                                                .rounded(11)
+                                                .bg(row_bg)
+                                                .border(1, row_border),
+                                        )
+                                        .hover(move |s| {
+                                            if copied {
+                                                s
                                             } else {
-                                                theme.muted_foreground
-                                            });
-                                        ui.text(value)
-                                            .mono()
-                                            .font_semibold()
-                                            .text_size(13.0)
-                                            .text_color(theme.foreground)
-                                            .w_fill()
-                                            .truncate();
-                                        ui.text(if copied { "已复制" } else { "复制" })
-                                            .text_size(10.5)
-                                            .font_medium()
-                                            .text_color(if copied {
-                                                theme.accent
-                                            } else {
-                                                theme.muted_foreground
-                                            });
-                                    });
-                                if row.hovered() {
-                                    ui.set_cursor(CursorIcon::Pointer);
+                                                s.bg(overlay(&theme, 0x10))
+                                                    .border(1, overlay(&theme, 0x1E))
+                                            }
+                                        })
+                                        .active(move |s| s.opacity(0.85))
+                                        .children_with_response(|ui| {
+                                            ui.text(key)
+                                                .w(42)
+                                                .text_size(10.0)
+                                                .font_semibold()
+                                                .text_color(if copied {
+                                                    highlight
+                                                } else {
+                                                    dim(&theme)
+                                                });
+                                            ui.text(value)
+                                                .mono()
+                                                .font_semibold()
+                                                .text_size(13.0)
+                                                .text_color(theme.foreground)
+                                                .w_fill()
+                                                .truncate();
+                                            ui.text(if copied { "已复制" } else { "复制" })
+                                                .text_size(10.5)
+                                                .font_medium()
+                                                .text_color(if copied {
+                                                    highlight
+                                                } else {
+                                                    dim(&theme)
+                                                });
+                                        });
+                                    if row.hovered() {
+                                        ui.set_cursor(CursorIcon::Pointer);
+                                    }
+                                    if row.clicked() {
+                                        copy_click = Some((key, value.clone()));
+                                    }
                                 }
-                                if row.clicked() {
-                                    copy_click = Some((key, value.clone()));
-                                }
-                            }
+                            });
 
                             // ---- R/G/B fine tuning --------------------------
-                            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            // 旧版 40px 高行；三组通道框 34px 高、6px 横向内边距、10px 圆角，
+                            // 内含彩色字母、22px 的「−」/「+」小方钮与居中数值。
+                            ui.row().w_fill().h(40).items_center().gap(8).children(|ui| {
                                 ui.text("RGB 微调")
-                                    .w(52)
                                     .text_size(10.5)
                                     .font_semibold()
-                                    .text_color(theme.muted_foreground);
+                                    .text_color(dim(&theme));
                                 for (index, label, band, value) in [
                                     (0u8, "R", theme.danger, color.r),
                                     (1u8, "G", theme.success, color.g),
@@ -609,42 +678,84 @@ impl Plugin for ColorPlugin {
                                     ui.container(
                                         Style::row()
                                             .w(Sizing::FILL)
-                                            .h(38)
-                                            .px(7)
+                                            .h(34)
+                                            .px(6)
                                             .items_center()
                                             .justify_between()
-                                            .gap(3)
+                                            .gap(4)
                                             .rounded(10)
-                                            .bg(theme.surface)
-                                            .border(1, theme.border),
+                                            .bg(overlay(&theme, 0x05))
+                                            .border(1, overlay(&theme, 0x0C)),
                                     )
                                     .children(|ui| {
-                                        ui.text(label).text_size(11.5).font_bold().text_color(band);
-                                        if ui
-                                            .button(format!("{label} 通道减 8"))
-                                            .ghost()
-                                            .small()
-                                            .icon(IconName::Minus)
-                                            .icon_only()
-                                            .tooltip(format!("{label} 通道减 8"))
-                                            .clicked()
-                                        {
+                                        ui.text(label)
+                                            .w(12)
+                                            .text_size(11.0)
+                                            .font_bold()
+                                            .text_color(band);
+                                        let (_, dec) = ui
+                                            .container(
+                                                Style::row()
+                                                    .w(22)
+                                                    .h(22)
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded(6)
+                                                    .bg(overlay(&theme, 0x0C))
+                                                    .border(1, overlay(&theme, 0x10)),
+                                            )
+                                            .hover(move |s| s.bg(overlay(&theme, 0x1A)))
+                                            .active(|s| s.opacity(0.85))
+                                            .children_with_response(|ui| {
+                                                ui.text("−")
+                                                    .text_size(13.0)
+                                                    .font_semibold()
+                                                    .text_color(text_muted(&theme));
+                                            });
+                                        ui.tooltip(&dec, format!("{label} 通道减 8"));
+                                        if dec.hovered() {
+                                            ui.set_cursor(CursorIcon::Pointer);
+                                        }
+                                        if dec.clicked() {
                                             channel_change = Some((index, -8));
                                         }
-                                        ui.text(value.to_string())
-                                            .mono()
-                                            .font_semibold()
-                                            .text_size(12.0)
-                                            .text_color(theme.foreground);
-                                        if ui
-                                            .button(format!("{label} 通道加 8"))
-                                            .ghost()
-                                            .small()
-                                            .icon(IconName::Plus)
-                                            .icon_only()
-                                            .tooltip(format!("{label} 通道加 8"))
-                                            .clicked()
-                                        {
+                                        ui.container(
+                                            Style::row()
+                                                .w(26)
+                                                .items_center()
+                                                .justify_center(),
+                                        )
+                                        .children(|ui| {
+                                            ui.text(value.to_string())
+                                                .mono()
+                                                .font_semibold()
+                                                .text_size(11.5)
+                                                .text_color(theme.foreground);
+                                        });
+                                        let (_, inc) = ui
+                                            .container(
+                                                Style::row()
+                                                    .w(22)
+                                                    .h(22)
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded(6)
+                                                    .bg(overlay(&theme, 0x0C))
+                                                    .border(1, overlay(&theme, 0x10)),
+                                            )
+                                            .hover(move |s| s.bg(overlay(&theme, 0x1A)))
+                                            .active(|s| s.opacity(0.85))
+                                            .children_with_response(|ui| {
+                                                ui.text("+")
+                                                    .text_size(13.0)
+                                                    .font_semibold()
+                                                    .text_color(text_muted(&theme));
+                                            });
+                                        ui.tooltip(&inc, format!("{label} 通道加 8"));
+                                        if inc.hovered() {
+                                            ui.set_cursor(CursorIcon::Pointer);
+                                        }
+                                        if inc.clicked() {
                                             channel_change = Some((index, 8));
                                         }
                                     });
@@ -661,10 +772,10 @@ impl Plugin for ColorPlugin {
                                         ui.text("预设色板")
                                             .text_size(10.5)
                                             .font_semibold()
-                                            .text_color(theme.muted_foreground);
+                                            .text_color(dim(&theme));
                                         ui.text("点击色块切换颜色")
                                             .text_size(10.0)
-                                            .text_color(theme.muted_foreground);
+                                            .text_color(dim(&theme));
                                     });
                                 for row_start in [0usize, 8] {
                                     ui.row().w_fill().gap(6).children(|ui| {
@@ -676,35 +787,32 @@ impl Plugin for ColorPlugin {
                                                 ui.canvas(Sizing::FILL, 28).rounded(8).paint(|p| {
                                                     let (w, h) = p.size();
                                                     let hovered = p.response().hovered();
-                                                    if selected {
-                                                        // Selected: a thick theme-foreground ring around the swatch.
-                                                        p.rounded(
-                                                            Rect::new(0.0, 0.0, w, h),
-                                                            8.0,
-                                                            theme.foreground,
-                                                        );
-                                                        p.rounded(
-                                                            Rect::new(2.0, 2.0, w - 4.0, h - 4.0),
-                                                            6.0,
-                                                            swatch_color,
-                                                        );
+                                                    // 旧版是 1px 内描边叠在色块自身颜色上：
+                                                    // 选中 white 0xEB、悬浮 white 0x66、其余 white 0x14；
+                                                    // 浅色主题改为墨色内描边，保持同样的层次与可读性。
+                                                    let ink = if theme.is_dark() {
+                                                        Color::hex(0xFFFFFF)
                                                     } else {
-                                                        let edge = if hovered {
-                                                            theme.border_strong
-                                                        } else {
-                                                            theme.border
-                                                        };
-                                                        p.rounded(
-                                                            Rect::new(0.0, 0.0, w, h),
-                                                            8.0,
-                                                            edge,
-                                                        );
-                                                        p.rounded(
-                                                            Rect::new(1.0, 1.0, w - 2.0, h - 2.0),
-                                                            7.0,
-                                                            swatch_color,
-                                                        );
+                                                        Color::hex(0x1B2440)
+                                                    };
+                                                    let alpha = if selected {
+                                                        0xEB
+                                                    } else if hovered {
+                                                        0x66
+                                                    } else {
+                                                        0x14
+                                                    };
+                                                    let mut strength = alpha as f32 / 255.0;
+                                                    if !theme.is_dark() {
+                                                        strength *= 0.9;
                                                     }
+                                                    let edge = swatch_color.mix(ink, strength);
+                                                    p.rounded(Rect::new(0.0, 0.0, w, h), 8.0, edge);
+                                                    p.rounded(
+                                                        Rect::new(1.0, 1.0, w - 2.0, h - 2.0),
+                                                        7.0,
+                                                        swatch_color,
+                                                    );
                                                 });
                                             if resp.hovered() {
                                                 ui.set_cursor(CursorIcon::Pointer);
@@ -722,7 +830,7 @@ impl Plugin for ColorPlugin {
                                 ui.text("自定义 HEX")
                                     .text_size(10.5)
                                     .font_semibold()
-                                    .text_color(theme.muted_foreground);
+                                    .text_color(dim(&theme));
                                 let input = ui
                                     .text_input(&mut hex_input)
                                     .placeholder("#7C9CFF 或 rgb(124, 156, 255)")
@@ -737,13 +845,31 @@ impl Plugin for ColorPlugin {
                                 if input.submitted() {
                                     hex_apply = true;
                                 }
-                                if ui
-                                    .button("应用")
-                                    .outline()
-                                    .small()
-                                    .tooltip("应用输入的色值（也可以按回车）")
-                                    .clicked()
-                                {
+                                // 与「随机配色」同款的次级胶囊按钮，保持旧版的按钮语言。
+                                let (_, apply) = ui
+                                    .container(
+                                        Style::row()
+                                            .h(28)
+                                            .px(12)
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(999.0)
+                                            .bg(overlay(&theme, 0x0A))
+                                            .border(1, overlay(&theme, 0x16)),
+                                    )
+                                    .hover(move |s| s.bg(overlay(&theme, 0x16)))
+                                    .active(|s| s.opacity(0.85))
+                                    .children_with_response(|ui| {
+                                        ui.text("应用")
+                                            .text_size(11.5)
+                                            .font_medium()
+                                            .text_color(text_muted(&theme));
+                                    });
+                                ui.tooltip(&apply, "应用输入的色值（也可以按回车）");
+                                if apply.hovered() {
+                                    ui.set_cursor(CursorIcon::Pointer);
+                                }
+                                if apply.clicked() {
                                     hex_apply = true;
                                 }
                             });
