@@ -1,6 +1,6 @@
 # kite-ext-color
 
-Kite 的**色彩编码转换与查看器**扩展，同时是**创建新 Kite 扩展的模板仓库**：Rust + CPUI 纯 CPU 立即模式渲染（kite-sdk 0.2 / 插件 ABI v1），无 WebView、无 GPU。当前版本 **0.2.2**，面向 Kite v0.4.0。
+Kite 的**色彩编码转换与查看器**扩展，同时是**创建新 Kite 扩展的模板仓库**：Rust + CPUI 纯 CPU 立即模式渲染（kite-sdk 0.3 / 插件 ABI v1），无 WebView、无 GPU。当前版本 **0.2.3**，面向 Kite v0.4.0。
 点击页面右上方的 **Use this template** 即可基于它创建自己的扩展仓库，无需复制 Kite 主仓库。
 
 ![色彩工作台截图](docs/screenshot.png)
@@ -28,24 +28,24 @@ Kite 的**色彩编码转换与查看器**扩展，同时是**创建新 Kite 扩
 ## 兼容性与安装
 
 - **宿主**：Kite **v0.4.0** 及以上（Windows x64 MSVC）；
-- **依赖与 ABI**：`kite-sdk` 0.2（Kite 插件 ABI v1：`Plugin` trait + `export_plugin!`，DLL 导出 `kite_plugin_*` 六个符号，并在加载时校验 ABI = 1 与 CPUI `0.4.2` 精确匹配）、`cpui = "=0.4.2"`；
-- **当前版本**：**0.2.2**。旧版 GPUI 协议（`kite_extension_entry_v1`）的 DLL 无法在 Kite v0.4.0 中运行，需要用本仓库重新构建的 DLL 替换。
+- **依赖与 ABI**：`kite-sdk` 0.3（Kite 插件 ABI v1：`Plugin` trait + `export_plugin!`，DLL 导出 `kite_plugin_*` 六个必选符号 + 可选 `kite_plugin_metadata` 元数据导出，并在加载时校验 ABI = 1 与 CPUI `0.4.2` 精确匹配）、`cpui = "=0.4.2"`；
+- **当前版本**：**0.2.3**。旧版 GPUI 协议（`kite_extension_entry_v1`）的 DLL 无法在 Kite v0.4.0 中运行，需要用本仓库重新构建的 DLL 替换。
 
-从本仓库的 [Releases](https://github.com/kite-official/kite-ext-color/releases) 下载 **v0.2.2**（或更新的 0.2.x）的
+从本仓库的 [Releases](https://github.com/kite-official/kite-ext-color/releases) 下载 **v0.2.3**（或更新的 0.2.x）的
 `kite-ext-color-windows-x64.zip`，解压得到 `kite_ext_color.dll`：
 
 - 放到 `%APPDATA%\Kite\extensions\`（推荐；也可以在「设置 → 扩展管理」中查看，或把 zip / DLL 拖到 Kite 窗口上安装）；
 - 或放到 `kite.exe` 同级的 `extensions\` 目录（`kite_ext_*.dll` 也可直接放在 `kite.exe` 旁边）；
 - 或设置环境变量 `KITE_PLUGIN_DIR` 指向 DLL 所在目录（设置后宿主只扫描该目录，适合本地开发与自动化测试）。
 
-> `v0.2.1` 及更早的 Release 是旧版 GPUI 协议包，不能在 Kite v0.4.0 中加载；本版特意升到 **0.2.2** 以区分旧包，请认准 `v0.2.2` 或更新的 0.2.x。
+> `v0.2.1` 及更早的 Release 是旧版 GPUI 协议包，不能在 Kite v0.4.0 中加载；本版特意升到 **0.2.3** 以区分旧包，请认准 `v0.2.3` 或更新的 0.2.x。
 
 重启/打开 Kite，在搜索框输入 `color` 后按 **Enter** 或点击结果打开「色彩转换」扩展。
 
 ## 用它创建新扩展（模板说明）
 
 1. 点击 **Use this template** 创建新仓库（例如 `kite-ext-my-tool`），按 README 的「本地开发」把 Kite 主仓库检出为兄弟目录 `../kite`；
-2. 修改 `Cargo.toml` 的 `[package] name`（决定输出 DLL 文件名，例如 `kite-ext-my-tool` → `kite_ext_my_tool.dll`）、`description` 与 `version`（模板自身当前为 `0.2.2`）；保留 `[lib] crate-type = ["cdylib"]`、`kite-sdk = { path = "../kite/crates/kite-sdk" }` 与 `cpui = "=0.4.2"`；
+2. 修改 `Cargo.toml` 的 `[package] name`（决定输出 DLL 文件名，例如 `kite-ext-my-tool` → `kite_ext_my_tool.dll`）、`description` 与 `version`（模板自身当前为 `0.2.3`）；保留 `[lib] crate-type = ["cdylib"]`、`kite-sdk = { path = "../kite/crates/kite-sdk" }` 与 `cpui = "=0.4.2"`；
 3. 重写 `src/lib.rs`，核心是 `Plugin` trait + `export_plugin!`：
 
 ```rust
@@ -106,7 +106,7 @@ export_plugin!(MyPlugin);
 旧版扩展基于 GPUI，必须与启动器在同一个 Cargo 工作区、用同一套 GPUI 对象模型 / 工具链 / profile 编译。新版插件是普通 `cdylib`：宿主只通过纯 C ABI 调用 `kite_plugin_*`，并校验 ABI = 1 与 `cpui` 版本精确等于 `0.4.2`；唯一跨边界的 Rust 类型 `cpui::Ui` 仅在 `render` 调用期间有效，SDK 负责还原引用与隔离 panic。因此扩展可以独立构建，只需：
 
 - 使用与宿主兼容的 Rust 工具链与 Windows x64 MSVC 目标（CI 固定 `1.100.0-x86_64-pc-windows-msvc`）；
-- 依赖 `cpui = "=0.4.2"`（不能用其他版本），并让 `kite-sdk` 0.2 来自同一份 Kite 源码（本仓库通过 `../kite/crates/kite-sdk` 路径依赖）；
+- 依赖 `cpui = "=0.4.2"`（不能用其他版本），并让 `kite-sdk` 0.3 来自同一份 Kite 源码（本仓库通过 `../kite/crates/kite-sdk` 路径依赖）；
 - 产物是 `cdylib` 且调用一次 `export_plugin!`。
 
 不需要 GPUI 工具链，也不需要把本仓库复制进 `kite/extensions/`。
@@ -117,7 +117,7 @@ export_plugin!(MyPlugin);
 
 ```text
 kite-official/
-├─ kite/               # Kite 主仓库，提供 crates/kite-sdk（0.2）与 cpui 0.4.2 版本约束
+├─ kite/               # Kite 主仓库，提供 crates/kite-sdk（0.3）与 cpui 0.4.2 版本约束
 └─ kite-ext-color/     # 本仓库
 ```
 
@@ -158,7 +158,7 @@ README.md
 
 ## CI 与发布
 
-`.github/workflows/release.yml` 是自包含工作流：检出本仓库到 `extension/`，检出 `kite-official/kite`（`ref: main`，提供 `crates/kite-sdk` 0.2 / CPUI 0.4.2）到兄弟目录 `kite/`，用固定工具链 `1.100.0-x86_64-pc-windows-msvc` 运行 `cargo test --target-dir target` / `cargo build --release --target-dir target`，把 `kite_ext_color.dll` 打包为 `kite-ext-color-windows-x64.zip` 并上传 artifact。
+`.github/workflows/release.yml` 是自包含工作流：检出本仓库到 `extension/`，检出 `kite-official/kite`（`ref: main`，提供 `crates/kite-sdk` 0.3 / CPUI 0.4.2）到兄弟目录 `kite/`，用固定工具链 `1.100.0-x86_64-pc-windows-msvc` 运行 `cargo test --target-dir target` / `cargo build --release --target-dir target`，把 `kite_ext_color.dll` 打包为 `kite-ext-color-windows-x64.zip` 并上传 artifact。
 
 - 推送 `main`、PR 或手动 `workflow_dispatch` 会运行测试 / 构建并上传 zip artifact；
 - 推送 `v*` 标签时额外创建 / 更新 GitHub Release 并附带该 zip；

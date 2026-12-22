@@ -403,8 +403,12 @@ impl Plugin for ColorPlugin {
     const NAME: &'static str = "色彩转换";
     const KEYWORD: &'static str = "color";
     const DESCRIPTION: &'static str = "色彩编码转换与查看器：HEX / RGB / HSL / HSV / CMYK 实时互转，支持色板、随机配色与对比度预览";
-    const VERSION: &'static str = "0.2.2";
+    const VERSION: &'static str = "0.2.3";
 
+    const AUTHOR: &'static str = "Kite";
+    const ICON: &'static str = "Palette";
+    const ACCENT: u32 = 0xF472B6;
+    const HOMEPAGE: &'static str = "https://github.com/kite-official/kite-ext-color";
     fn new(_host: &HostApi) -> Self {
         Self::new()
     }

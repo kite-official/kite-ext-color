@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "kite-ext-color"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cpui",
  "kite-sdk",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "kite-sdk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cpui",
 ]
